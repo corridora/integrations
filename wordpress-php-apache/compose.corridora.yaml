@@ -1,0 +1,8 @@
+services:
+  collector:
+    command: [--config=/etc/otelcol-contrib/corridora.yaml]
+    environment:
+      CORRIDORA_OTLP_ENDPOINT: ${CORRIDORA_OTLP_ENDPOINT:?Set the HTTPS ingest base URL}
+      CORRIDORA_INGEST_KEY: ${CORRIDORA_INGEST_KEY:?Load an ingest key through your secret mechanism}
+    volumes:
+      - ./collector-corridora.yaml:/etc/otelcol-contrib/corridora.yaml:ro

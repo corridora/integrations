@@ -1,0 +1,21 @@
+{
+  "name": "corridora/example-wordpress-apache",
+  "description": "OpenTelemetry auto-instrumentation for the WordPress Apache example",
+  "type": "project",
+  "require": {
+    "php": "^8.3",
+    "ext-opentelemetry": "*",
+    "open-telemetry/sdk": "1.18.0",
+    "open-telemetry/exporter-otlp": "1.6.0",
+    "open-telemetry/opentelemetry-auto-wordpress": "0.2.0",
+    "php-http/guzzle7-adapter": "1.1.0"
+  },
+  "config": {
+    "platform": { "php": "8.3.0" },
+    "allow-plugins": {
+      "php-http/discovery": false,
+      "tbachert/spi": true
+    },
+    "sort-packages": true
+  }
+}
