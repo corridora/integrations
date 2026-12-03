@@ -32,7 +32,7 @@ cp env.example "$HOME/corridora-python-fastapi.env"
 chmod 600 "$HOME/corridora-python-fastapi.env"
 ```
 
-Edit that private file to select the actual application directory, running service, runtime paths, and stable service name. The default ingest destination is `https://ingest.corridora.com`; replace it only with the HTTPS ingest base URL supplied for your Corridora deployment. Do not append `/v1/traces`, `/v1/logs`, or `/v1/metrics`.
+Edit that private file to select the actual application directory, running service, runtime paths, and stable service name. The default ingest destination is `https://ingest.corridora.ai`; replace it only with the HTTPS ingest base URL supplied for your Corridora deployment. Do not append `/v1/traces`, `/v1/logs`, or `/v1/metrics`.
 
 Load an active Corridora **ingest key** through your secret manager or a hidden prompt. The process environment overrides the configuration file:
 
@@ -58,7 +58,7 @@ Traces and logs pass through an attribute processor that removes full SQL statem
 
 ## Verify and operate
 
-Generate traffic against the real application after setup. In Corridora, select its configured `OTEL_SERVICE_NAME` and the current time window, then inspect a request trace. Follow [stored-data verification](https://www.corridora.com/docs/collect/setup/verification) and [the ingest reference](https://www.corridora.com/docs/reference/ingest). A running service or successful local export test does not establish remote storage or UI visibility.
+Generate traffic against the real application after setup. In Corridora, select its configured `OTEL_SERVICE_NAME` and the current time window, then inspect a request trace. Follow [stored-data verification](https://www.corridora.ai/docs/collect/setup/verification) and [the ingest reference](https://www.corridora.ai/docs/reference/ingest). A running service or successful local export test does not establish remote storage or UI visibility.
 
 Inspect the application and Collector services on the server:
 
