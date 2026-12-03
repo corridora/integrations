@@ -1,134 +1,79 @@
----
-title: Instrument an Express application with OpenTelemetry
-description: A tested CommonJS Express recipe for automatic request traces, correlated structured logs, and request metrics, with a local OTLP acceptance check.
-order: 20
----
-
 # Node.js + Express
 
-This recipe connects a real Express workload to OpenTelemetry traces, logs, and metrics. Its verification runs entirely on loopback with synthetic credentials. Passing the local test proves instrumentation and export; it does not prove storage in Corridora.
+Configure collection for an **existing CommonJS Express service** on Linux/systemd. Setup installs instrumentation outside the application and adds a service drop-in; it does not install or start the sample Express application.
 
-Start with the [AI onboarding workflow](https://www.corridora.com/docs/ai/instrumentation), [common connection settings](https://www.corridora.com/docs/collect/setup/common), and [ingest reference](https://www.corridora.com/docs/reference/ingest). The existing [Node.js language guide](https://www.corridora.com/docs/collect/setup/backend/languages/javascript-typescript) remains the broader SDK reference.
+## Existing server requirements
 
-## Set up monitoring
+- A running systemd service and the existing Express application directory.
+- Root-managed Node.js **24 or later** and npm executables. `NODE_BINARY` and `NPM_BINARY` must select the runtime used by the service.
+- Root access and Python 3.10+ for the shared installer. No Python application environment is required for this Node integration.
+- No existing OTel SDK or telemetry preload in the app. Extend an existing SDK's exporter instead of installing a second provider. ESM loading and process managers with a separate daemon require their own startup integration.
 
-The canonical source is [corridora/integrations/node-express](https://github.com/corridora/integrations/tree/main/node-express). Clone the repository, or download the files listed below into one directory:
+## Server changes
+
+Set `SYSTEMD_SERVICE`, `APP_DIR`, `NODE_BINARY`, `NPM_BINARY`, `OTEL_SERVICE_NAME`, and `INTEGRATION_ID` in the server configuration. Setup installs the locked `agent/` dependencies in `/opt/corridora-otel/<id>/agent`, then adds `NODE_OPTIONS=--require=.../preload.cjs` through a systemd environment file. Existing Node options are retained. Application source, `package.json`, and its lockfile are not rewritten.
+
+The preload initializes one SDK before Express/HTTP imports. It records request traces and HTTP request metrics, and bridges supported Pino/Winston logs to OTLP. Plain `console.log` output is not automatically collected. Business counters and custom spans still belong in application code.
+
+Pinned components include Node SDK/HTTP exporters **0.222.0**, API **1.9.0**, metrics/resources **2.11.0**, Express instrumentation **0.70.0**, Pino instrumentation **0.68.0**, and Winston instrumentation **0.66.0** with OTLP transport **0.32.0**. Application export to the local Collector uses HTTP/JSON; the Collector forwards over OTLP/HTTP to Corridora. The configured parent-based root sampling ratio defaults to 10%.
+
+## Set up collection
+
+Clone the repository on the existing server:
 
 ```sh
 git clone https://github.com/corridora/integrations.git
 cd integrations/node-express
-bash setup.sh
-bash setup.sh --verify
+cp env.example "$HOME/corridora-node-express.env"
+chmod 600 "$HOME/corridora-node-express.env"
 ```
 
-Download [setup.sh](https://www.corridora.com/docs-files/public/integrations/node-express/setup.sh) and [env.example](https://www.corridora.com/docs-files/public/integrations/node-express/env.example) when using individual files. The Bash script prepares monitoring dependencies and creates `.env` only if it is missing. It preserves existing configuration and does not execute `.env` as shell code. Use `bash setup.sh --help` for its options.
+Edit that private file to select the actual application directory, running service, runtime paths, and stable service name. The default ingest destination is `https://ingest.corridora.com`; replace it only with the HTTPS ingest base URL supplied for your Corridora deployment. Do not append `/v1/traces`, `/v1/logs`, or `/v1/metrics`.
 
-To run the instrumented sample, review `.env`, start a Collector at its configured endpoint (or configure direct Corridora export), then run `bash setup.sh --start`. Existing process environment variables take precedence over `.env`. The local `--verify` check uses its own isolated capture receiver instead of that destination. The script sets up the included sample; adapt an existing application using the guide below.
-
-## Tested scope and versions
-
-| Component | Exact tested version or scope |
-| --- | --- |
-| Runtime | Node.js **26.12.1**; the recipe declares Node.js 24 or later |
-| Framework | Express **5.2.1**, CommonJS |
-| OTel API | `@opentelemetry/api` **1.9.0** |
-| OTel stable SDK family | Resources and metrics SDK **2.11.0** |
-| OTel experimental SDK/exporter family | Node SDK, logs SDK/API, HTTP instrumentation, and all three HTTP/JSON exporters **0.222.0** |
-| Express instrumentation | **0.70.0** |
-| Transport | OTLP over HTTP **JSON** |
-| Verification date | December 2, 2026 |
-
-All direct dependencies are exact pins; the included lockfile also fixes transitive resolution. The successful run used Node.js 26.12.1, not every runtime admitted by the engine constraint. Re-run the test on the application's actual runtime.
-
-The included coverage is:
-
-- **Traces:** automatic HTTP server and Express route spans, including an incoming W3C `traceparent`.
-- **Logs:** a structured application logger bridge that emits a message, severity, attributes, and active trace/span context. It does not automatically forward `console.log()`, Pino, or Winston.
-- **Metrics:** the `corridora.example.requests` counter, labeled by route template, HTTP method, and response status. Request IDs, users, and raw URLs are not metric dimensions.
-
-The source language guide records JavaScript logs as **Development**. Pin and test the logs components together. Express middleware/handler spans can represent only their synchronous portion; use the HTTP server span for overall response timing.
-
-## Get the complete recipe
-
-Download these files into one new directory:
-
-- [package.json](https://www.corridora.com/docs-files/public/integrations/node-express/package.json)
-- [package-lock.json](https://www.corridora.com/docs-files/public/integrations/node-express/package-lock.json)
-- [instrumentation.cjs](https://www.corridora.com/docs-files/public/integrations/node-express/instrumentation.cjs)
-- [app.cjs](https://www.corridora.com/docs-files/public/integrations/node-express/app.cjs)
-- [logger.cjs](https://www.corridora.com/docs-files/public/integrations/node-express/logger.cjs)
-- [verify.cjs](https://www.corridora.com/docs-files/public/integrations/node-express/verify.cjs)
-- [recipe.json](https://www.corridora.com/docs-files/public/integrations/node-express/recipe.json)
-- [setup.sh](https://www.corridora.com/docs-files/public/integrations/node-express/setup.sh)
-- [env.example](https://www.corridora.com/docs-files/public/integrations/node-express/env.example)
-
-The recipe metadata describes its coverage, versions, artifacts, and acceptance checks. These files are a standalone reference application; adapting an existing repository requires the inspection steps below.
-
-## Run the local acceptance check
-
-From the downloaded directory:
+Load an active Corridora **ingest key** through your secret manager or a hidden prompt. The process environment overrides the configuration file:
 
 ```sh
-npm ci --ignore-scripts
-npm test
+export CORRIDORA_INGEST_KEY="$(python3 -c 'import getpass; print(getpass.getpass("Corridora ingest key: "))')"
+sudo --preserve-env=CORRIDORA_INGEST_KEY bash setup.sh --config "$HOME/corridora-node-express.env" --dry-run
+sudo --preserve-env=CORRIDORA_INGEST_KEY bash setup.sh --config "$HOME/corridora-node-express.env"
 ```
 
-The verifier starts an OTLP receiver on `127.0.0.1` and the instrumented Express application in a child process. It supplies an isolated environment containing only test configuration, so inherited exporter endpoints, credentials, proxies, and `NODE_OPTIONS` cannot redirect test telemetry.
+The first command inspects the server and prints the plan. The second installs collection, starts its Collector, and restarts the explicitly named application service. The script does not create an application, database, example site, or sample workload. It reads configuration as data and never sources it as shell code. It does not overwrite the input configuration file.
 
-It then:
+Keep the whole checkout: `setup.sh` invokes the shared `lib/collection.py` installer and uses this folder's `agent/` files. The [public source](https://github.com/corridora/integrations/tree/main/node-express) and this guide are mirrored; the old sample-launch `--start` and `--verify` modes have been removed.
 
-1. Sends a successful `/work` request and a controlled `/fail` request with fresh trace context.
-2. Checks HTTP 200 and 503 responses and the trace IDs observed by the application.
-3. Sends SIGTERM and waits for the application to stop accepting work and flush all three providers.
-4. Decodes captured OTLP JSON and checks server spans, parent IDs, durations, response status, correlated log records, counter points, resource identity, and the configured test header.
-5. Exits nonzero when a required request, signal, correlation field, or graceful shutdown result is missing.
+## Corridora delivery
 
-The test deliberately sets long batch/metric intervals, so its assertions depend on the shutdown drain. A JSON acceptance record on stdout reports `status: "passed"`, the runtime, counts, and example trace IDs. `storedInCorridora` remains `false`.
+The installed path is application → loopback OTLP/HTTP Collector → authenticated HTTPS Corridora ingestion. The Collector's **only exporter** is Corridora. There is no Jaeger, debug exporter, or optional alternate-backend mode.
 
-The checked run produced four spans and two application logs for two requests. Additional metric records can come from SDK or HTTP instrumentation; the acceptance check specifically requires the named request counter for both routes.
+Collector Contrib **0.160.0** is downloaded from the official release with a pinned SHA-256 checksum for Linux amd64 or arm64. It runs under a dedicated `corridora-otel` system account. The receiver and health endpoint bind only to `127.0.0.1`; setup does not open firewall ports. Choose a free `COLLECTOR_PORT` and the following port for health checks. The default port differs between integration types.
 
-## Connect to a local Collector or Corridora
+The Collector adds `X-CORRIDORA-KEY`. The key is stored in its protected `/etc/corridora-otel/<id>/collector.yaml`, readable by root and the Collector's group. It is not placed in the application environment, PHP settings, command-line arguments, or repository files. TLS certificate verification stays enabled. Application exporters use the local receiver without that key; the generated startup settings clear stale signal-specific exporter overrides.
 
-For a local Collector that accepts unauthenticated OTLP/HTTP on loopback, start from a fresh standalone recipe shell. Inspect any existing `OTEL_*` variables first: inherited signal-specific endpoints and headers can override this example's shared settings.
+Traces and logs pass through an attribute processor that removes full SQL statements, query text, raw full URLs, and query strings before external export. Route/path attributes remain available. This does not replace the application's own log-message redaction policy. The Collector batches exports and uses a persistent retry queue under `/var/lib/corridora-otel/<id>/queue`.
+
+## Verify and operate
+
+Generate traffic against the real application after setup. In Corridora, select its configured `OTEL_SERVICE_NAME` and the current time window, then inspect a request trace. Follow [stored-data verification](https://www.corridora.com/docs/collect/setup/verification) and [the ingest reference](https://www.corridora.com/docs/reference/ingest). A running service or successful local export test does not establish remote storage or UI visibility.
+
+Inspect the application and Collector services on the server:
 
 ```sh
-bash setup.sh
-node --env-file=.env --require ./instrumentation.cjs app.cjs
+sudo systemctl status YOUR_APPLICATION.service
+sudo systemctl status corridora-otel-YOUR_INTEGRATION_ID.service
+sudo journalctl -u corridora-otel-YOUR_INTEGRATION_ID.service --since '10 minutes ago'
 ```
 
-Keep `.env` out of version control. The included file contains no credentials. From a second terminal, generate a request:
+Repeat setup with the same ID to reconcile the same installation. Existing managed files that were changed outside setup are rejected rather than overwritten. Changing an ID creates a different installation; do not use a new ID as an update shortcut. Ingest key rotation uses the same config/ID and restarts the Collector.
+
+To restore saved startup configuration:
 
 ```sh
-curl --fail http://127.0.0.1:3000/work
+sudo bash setup.sh --config "$HOME/corridora-node-express.env" --rollback
 ```
 
-For direct Corridora export, supply the deployment's HTTPS ingest base URL as `OTEL_EXPORTER_OTLP_ENDPOINT`. Supply `OTEL_EXPORTER_OTLP_HEADERS` through the application's server-side secret mechanism with `X-CORRIDORA-KEY` and the ingest key. Preserve the opaque key, encoding the header value as required by the OTLP environment-header format. Do not paste credentials into an agent conversation or commit them with the recipe.
+Rollback disables this installation's Collector, restores the previous startup configuration, and restarts the affected service. Installed dependencies, the native PHP extension if installed, and queued data remain on disk. Configuration backups and installation state are root-only. Review the application's normal shutdown behavior: forced termination can lose an in-flight SDK batch.
 
-These exporter packages select HTTP/JSON. Set `OTEL_EXPORTER_OTLP_PROTOCOL=http/json`; changing that variable to `http/protobuf` does not turn a JSON exporter into a protobuf exporter. Existing applications already using protobuf can retain their compatible protobuf exporters.
+## Validation scope
 
-The shared endpoint is a **base URL**. Exporters append `/v1/traces`, `/v1/logs`, and `/v1/metrics`. An explicitly configured signal endpoint overrides the shared endpoint and must contain its complete matching signal path. Per-signal headers can likewise override shared headers. Inspect those settings before adapting an existing application; do not clear working settings blindly.
-
-Choose a stable `OTEL_SERVICE_NAME`. Set release and environment through `OTEL_RESOURCE_ATTRIBUTES`, using `service.version` and `deployment.environment.name`. One organization can receive several services; changing an ingest key label does not establish service identity.
-
-After sending to Corridora, follow [the stored-data verification guide](https://www.corridora.com/docs/collect/setup/verification). Inspect the actual trace, log correlation fields, metric series, service, and time window. An exporter response or the recipe's local pass is not a substitute for that check.
-
-## Adapt an existing project without a second SDK
-
-Before copying code, inspect the dependency manifest, lockfile, startup scripts, existing instrumentation imports/preloads, logger, and shutdown lifecycle.
-
-1. **If an OTel SDK already exists, extend it.** Add the required exporter, reader, processor, or instrumentation to that provider. Reuse its resource and context setup. Do not instantiate the recipe's `NodeSDK` alongside it.
-2. **Initialize before imports.** The tested command preloads `instrumentation.cjs` before HTTP and Express load. Move the setup to the application's existing bootstrap boundary.
-3. **Bridge the actual logger.** The included `logger.cjs` is an explicit adapter to the OTel Logs API. For another logging library, use its supported bridge or instrumentation and verify emitted OTLP records contain real trace/span fields.
-4. **Add bounded measurements.** Place counters around real operations and use route templates or other finite dimensions. Do not introduce request-specific metric labels.
-5. **Merge shutdown ownership.** Stop new work, drain in-flight work, flush final metrics, and shut down the SDK once. The sample has a ten-second deadline and reports a failure if that deadline is exceeded.
-6. **Retest the real request path.** Verify at least one success and failure, then propagation through relevant downstream boundaries. Remove the sample `/fail` route when adapting the application.
-
-The bootstrap's guard prevents reinitializing this recipe's own instance. It does not detect every provider that another library might have installed.
-
-## Module and runtime limits
-
-This recipe tests **CommonJS**. Renaming the files to `.mjs`, replacing `require` with static imports, or applying this preload to an ESM application is not an equivalent tested setup. For ESM or compiled TypeScript, follow the relevant instrumentation loading support and confirm that framework/client modules are instrumented before use.
-
-The sample does not install database, queue, outbound `fetch`/Undici, browser, or framework-specific serverless instrumentation. It also does not configure production sampling, retention, redaction, Collector persistence, or receiver authentication. Those settings depend on the application and deployment; use the linked source guides and repeat acceptance checks after changing them.
-
-Primary references: [OpenTelemetry Node SDK configuration](https://open-telemetry.github.io/opentelemetry-js/modules/_opentelemetry_sdk-node.html), [OTLP/HTTP JSON logs exporter](https://open-telemetry.github.io/opentelemetry-js/modules/_opentelemetry_exporter-logs-otlp-http.html), and [OpenTelemetry's Node.js introduction](https://opentelemetry.io/docs/languages/js/getting-started/nodejs/).
+The repository's [server validation fixture](https://github.com/corridora/integrations/tree/main/tests/server) exercises existing applications, installer filesystem changes, dry runs, repeated setup, native configuration validation, rollback, and real OTLP export through a Collector to an HTTPS Corridora-format receiver using synthetic credentials. `systemctl` is simulated in the unprivileged test container; these checks do not claim a production systemd rollout or ingestion into a real Corridora account.

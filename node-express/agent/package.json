@@ -1,12 +1,10 @@
 {
-  "name": "corridora-node-express-otel-recipe",
+  "name": "corridora-node-collection-agent",
   "version": "1.0.0",
   "private": true,
-  "description": "Tested CommonJS Express recipe exporting traces, correlated logs, and metrics over OTLP/HTTP JSON.",
-  "engines": { "node": ">=24" },
-  "scripts": {
-    "start": "node --require ./instrumentation.cjs app.cjs",
-    "test": "node verify.cjs"
+  "description": "Instrumentation preload for an existing CommonJS Express service, exporting via the Corridora Collector.",
+  "engines": {
+    "node": ">=24"
   },
   "dependencies": {
     "@opentelemetry/api": "1.9.0",
@@ -20,6 +18,8 @@
     "@opentelemetry/sdk-logs": "0.222.0",
     "@opentelemetry/sdk-metrics": "2.11.0",
     "@opentelemetry/sdk-node": "0.222.0",
-    "express": "5.2.1"
+    "@opentelemetry/instrumentation-pino": "0.68.0",
+    "@opentelemetry/instrumentation-winston": "0.66.0",
+    "@opentelemetry/winston-transport": "0.32.0"
   }
 }

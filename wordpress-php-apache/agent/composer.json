@@ -1,6 +1,6 @@
 {
-  "name": "corridora/example-wordpress-apache",
-  "description": "OpenTelemetry auto-instrumentation for the WordPress Apache example",
+  "name": "corridora/wordpress-collection-agent",
+  "description": "OpenTelemetry collection for an existing WordPress Apache server",
   "type": "project",
   "require": {
     "php": "^8.3",

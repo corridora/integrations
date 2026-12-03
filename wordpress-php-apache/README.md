@@ -1,191 +1,83 @@
 # WordPress + Apache
 
-Automatically trace WordPress requests and database calls through Apache and PHP, then export them over OTLP/HTTP protobuf. The included Docker Compose lab sends real requests through WordPress, an OpenTelemetry Collector, and Jaeger. No WordPress core edits or WordPress plugin are required.
+Configure request and database trace collection for an **existing WordPress installation** on Debian/Ubuntu with Apache and either mod_php or PHP-FPM. Setup changes the server's PHP startup configuration and installs the Collector; it does not create a WordPress site, database, administrator, or Docker lab.
 
-Start with [shared connection settings](https://www.corridora.com/docs/collect/setup/common), the [PHP language guide](https://www.corridora.com/docs/collect/setup/backend/languages/php), and the [ingest reference](https://www.corridora.com/docs/reference/ingest). This recipe enables **backend traces**. Apache logs, server metrics, and browser RUM are separate integrations.
+## Existing server requirements
 
-## Set up monitoring
+- The real WordPress root in `APP_DIR`, with Apache already running as `SYSTEMD_SERVICE` (normally `apache2.service`).
+- Matching PHP runtime settings: `PHP_VERSION` and `PHP_BINARY`, with `PHP_SAPI=apache2` or `fpm`. The example targets PHP 8.3; installed 8.4/8.5 selections need matching packages and their own deployment validation.
+- For FPM, the running `PHP_FPM_SERVICE`, its `PHP_FPM_BINARY`, and the exact existing `PHP_FPM_POOL`. `WEB_GROUP` must be readable by that site's PHP workers.
+- Root access, Python 3.10+, and Debian/Ubuntu's `apache2ctl`, `phpenmod`, and package tooling. Composer 2 is installed if absent. Setup can build the pinned native extension when the default CLI PHP matches the selected web runtime; mixed default/web runtimes need the matching extension installed beforehand.
 
-The canonical source is [corridora/integrations/wordpress-php-apache](https://github.com/corridora/integrations/tree/main/wordpress-php-apache). Clone the repository, or download the files listed below into one directory:
+## Server changes
+
+Dependencies and the Composer autoloader live outside the document root in `/opt/corridora-otel/<id>/agent`. The installer enables PHP OpenTelemetry extension **1.5.0** for the selected SAPI. It preserves another installed extension version by refusing to replace it silently.
+
+For mod_php, setup enables a managed Apache configuration containing a `Directory` block for this WordPress root and an `auto_prepend_file` setting. For FPM, it adds a managed fragment for the named existing pool. It runs native Apache/FPM configuration tests before restarting services. WordPress core and `wp-config.php` are unchanged.
+
+The prepend file loads Composer before WordPress starts. If an existing prepend is configured, supply its exact `PHP_EXISTING_PREPEND_FILE` so its behavior is chained; unknown prepends are rejected instead of replaced. Inspect security-plugin and hosting bootstraps before choosing that setting. A bootstrap that already initializes OTel must be extended rather than combined with a second SDK.
+
+The PHP settings use only the loopback Collector URL and contain no Corridora ingest key. Request and `wpdb` spans are exported; PHP application logs, Apache access/error logs, host/server metrics, and browser RUM are not enabled by this PHP trace integration. Add those pipelines deliberately through the corresponding collection guides.
+
+Pinned Composer components are SDK **1.18.0**, OTLP exporter **1.6.0**, WordPress instrumentation **0.2.0**, and Guzzle adapter **1.1.0**. Version 0.3.0 of the WordPress instrumentation was excluded after its request hook failed with a missing `HttpAttributes` class. The pinned version can mark internal lifecycle spans as SERVER; do not count every SERVER span as an independent request. Full SQL text is stripped by the Collector before Corridora export.
+
+## Set up collection
+
+Clone the repository on the existing server:
 
 ```sh
 git clone https://github.com/corridora/integrations.git
 cd integrations/wordpress-php-apache
-bash setup.sh
-bash setup.sh --verify
+cp env.example "$HOME/corridora-wordpress-php-apache.env"
+chmod 600 "$HOME/corridora-wordpress-php-apache.env"
 ```
 
-Download [setup.sh](https://www.corridora.com/docs-files/public/integrations/wordpress-php-apache/setup.sh) and [env.example](https://www.corridora.com/docs-files/public/integrations/wordpress-php-apache/env.example) when using individual files. The Bash script prepares monitoring dependencies and creates `.env` only if it is missing. It preserves existing configuration and does not execute `.env` as shell code. Use `bash setup.sh --help` for its options.
+Edit that private file to select the actual application directory, running service, runtime paths, and stable service name. The default ingest destination is `https://ingest.corridora.com`; replace it only with the HTTPS ingest base URL supplied for your Corridora deployment. Do not append `/v1/traces`, `/v1/logs`, or `/v1/metrics`.
 
-`bash setup.sh --start` builds and starts the instrumented Docker lab. `--verify` also initializes its disposable database and runs the PHP trace check. Set `WORDPRESS_PORT`, `JAEGER_PORT`, and `OTEL_SERVICE_NAME` in `.env` as needed; the setup script discovers the actual local ports and service for verification. For a manual `php verify.php` invocation with custom ports, supply `--wordpress-url` and `--jaeger-url`. After configuring your Corridora endpoint and key, use `bash setup.sh --start --corridora` to switch the Collector to Corridora. This remote-export mode cannot be combined with local `--verify`.
-
-## Versions and coverage
-
-The recipe pins PHP SDK **1.18.0**, OTLP exporter **1.6.0**, WordPress instrumentation **0.2.0**, Guzzle adapter **1.1.0**, and the PHP OpenTelemetry extension **1.5.0**. The Composer lockfile fixes transitive dependencies for PHP 8.3. The lab uses WordPress's `6.9-php8.3-apache` image, MariaDB `11.4`, Collector Contrib **0.160.0**, and Jaeger **2.23.0**.
-
-Verified on **2026-12-02** with WordPress **6.9.4**, PHP **8.3.31**, Apache **2.4.67**, and a PHP **8.4.14** host verifier. The homepage, REST API, and login requests passed end-to-end trace checks with 35, 12, and 11 spans respectively. Span counts can change with WordPress data and versions; the verifier checks request context and database instrumentation rather than those exact counts. Image tags can receive updates, so repeat the check on your resolved images.
-
-WordPress instrumentation is a pre-1.0 package. Version `0.3.0` failed local acceptance: its `wp_initial_constants` hook referenced an unimported `HttpAttributes` class, preventing the incoming request span from being created. This recipe pins `0.2.0` rather than silently patching installed vendor files. Repeat the acceptance check before upgrading it.
-
-The pinned instrumentation creates an incoming WordPress request span, WordPress lifecycle spans, and `wpdb` database spans. Its lifecycle spans can also have SERVER kind; the verifier identifies the incoming request by its remote parent, not by assuming every SERVER span is an independent request. Do not use these span kinds alone to count requests. Successful HTTP response status is checked at the client; this instrumentation version does not attach a success status to every request span.
-
-## Download the lab
-
-Save these files together in a new directory:
-
-- [setup.sh](https://www.corridora.com/docs-files/public/integrations/wordpress-php-apache/setup.sh) and [env.example](https://www.corridora.com/docs-files/public/integrations/wordpress-php-apache/env.example)
-- [Dockerfile](https://www.corridora.com/docs-files/public/integrations/wordpress-php-apache/Dockerfile), [compose.yaml](https://www.corridora.com/docs-files/public/integrations/wordpress-php-apache/compose.yaml), and [otel.ini](https://www.corridora.com/docs-files/public/integrations/wordpress-php-apache/otel.ini)
-- [composer.json](https://www.corridora.com/docs-files/public/integrations/wordpress-php-apache/composer.json) and [composer.lock](https://www.corridora.com/docs-files/public/integrations/wordpress-php-apache/composer.lock)
-- [collector.yaml](https://www.corridora.com/docs-files/public/integrations/wordpress-php-apache/collector.yaml) and [jaeger.yaml](https://www.corridora.com/docs-files/public/integrations/wordpress-php-apache/jaeger.yaml)
-- [setup.php](https://www.corridora.com/docs-files/public/integrations/wordpress-php-apache/setup.php) and [verify.php](https://www.corridora.com/docs-files/public/integrations/wordpress-php-apache/verify.php)
-- Optional Corridora export: [compose.corridora.yaml](https://www.corridora.com/docs-files/public/integrations/wordpress-php-apache/compose.corridora.yaml) and [collector-corridora.yaml](https://www.corridora.com/docs-files/public/integrations/wordpress-php-apache/collector-corridora.yaml)
-
-You need Docker Compose v2, a running Docker engine, and PHP 8.3 or later on the host for the verifier. The first build downloads images, compiles the OpenTelemetry extension, and installs the locked Composer packages. The Dockerfile extends the official WordPress image, whose PHP configuration lives under `/usr/local/etc/php`; Debian package paths such as `/etc/php/8.3/apache2` do not apply inside this image.
-
-The lab publishes WordPress on `127.0.0.1:8080` and Jaeger on `127.0.0.1:16686`. MariaDB and the Collector remain on the Compose network. The database passwords in Compose are disposable example values. Use a new lab directory and free those ports before starting; do not connect this setup to an existing WordPress database.
-
-## Run and verify
-
-From the downloaded directory:
+Load an active Corridora **ingest key** through your secret manager or a hidden prompt. The process environment overrides the configuration file:
 
 ```sh
-docker compose config --quiet
-docker compose up -d --build
-docker compose exec -T \
-  -e OTEL_SDK_DISABLED=true \
-  -e OTEL_PHP_DISABLED_INSTRUMENTATIONS=wordpress \
-  wordpress php /opt/otel-wordpress/setup.php
-php verify.php
+export CORRIDORA_INGEST_KEY="$(python3 -c 'import getpass; print(getpass.getpass("Corridora ingest key: "))')"
+sudo --preserve-env=CORRIDORA_INGEST_KEY bash setup.sh --config "$HOME/corridora-wordpress-php-apache.env" --dry-run
+sudo --preserve-env=CORRIDORA_INGEST_KEY bash setup.sh --config "$HOME/corridora-wordpress-php-apache.env"
 ```
 
-The initializer installs a sample WordPress site only in the lab database. It generates a random administrator password without printing it. You can browse the sample homepage at `http://localhost:8080`; administrator login is unnecessary for verification. The SDK and WordPress instrumentation are disabled during initialization so installation SQL is not exported as test traffic.
+The first command inspects the server and prints the plan. The second installs collection, starts its Collector, and restarts the explicitly named application service. The script does not create an application, database, example site, or sample workload. It reads configuration as data and never sources it as shell code. It does not overwrite the input configuration file.
 
-The verifier sends HTTP GET requests to the homepage, REST API (`/?rest_route=/`), and login page. The REST form works without configuring pretty permalinks. Each request carries a fresh W3C `traceparent`. It polls Jaeger's local API for the exported trace and fails unless it finds:
+Keep the whole checkout: `setup.sh` invokes the shared `lib/collection.py` installer and uses this folder's `agent/` files. The [public source](https://github.com/corridora/integrations/tree/main/wordpress-php-apache) and this guide are mirrored; the old sample-launch `--start` and `--verify` modes have been removed.
 
-- An HTTP 200 response from WordPress.
-- The same trace ID and remote parent span ID on the incoming request span.
-- The expected service name, a positive request span duration, and automatically generated `wpdb.query` spans.
-- Delivery through the PHP OTLP exporter, Collector, and Jaeger rather than a manually fabricated test span.
+## Corridora delivery
 
-On success it prints JSON with `status: "passed"`, trace IDs, and span counts. Batching can delay visibility by several seconds. To prove that identity failures are detected, run this command; it must exit nonzero with `Service identity mismatch`:
+The installed path is application → loopback OTLP/HTTP Collector → authenticated HTTPS Corridora ingestion. The Collector's **only exporter** is Corridora. There is no Jaeger, debug exporter, or optional alternate-backend mode.
+
+Collector Contrib **0.160.0** is downloaded from the official release with a pinned SHA-256 checksum for Linux amd64 or arm64. It runs under a dedicated `corridora-otel` system account. The receiver and health endpoint bind only to `127.0.0.1`; setup does not open firewall ports. Choose a free `COLLECTOR_PORT` and the following port for health checks. The default port differs between integration types.
+
+The Collector adds `X-CORRIDORA-KEY`. The key is stored in its protected `/etc/corridora-otel/<id>/collector.yaml`, readable by root and the Collector's group. It is not placed in the application environment, PHP settings, command-line arguments, or repository files. TLS certificate verification stays enabled. Application exporters use the local receiver without that key; the generated startup settings clear stale signal-specific exporter overrides.
+
+Traces and logs pass through an attribute processor that removes full SQL statements, query text, raw full URLs, and query strings before external export. Route/path attributes remain available. This does not replace the application's own log-message redaction policy. The Collector batches exports and uses a persistent retry queue under `/var/lib/corridora-otel/<id>/queue`.
+
+## Verify and operate
+
+Generate traffic against the real application after setup. In Corridora, select its configured `OTEL_SERVICE_NAME` and the current time window, then inspect a request trace. Follow [stored-data verification](https://www.corridora.com/docs/collect/setup/verification) and [the ingest reference](https://www.corridora.com/docs/reference/ingest). A running service or successful local export test does not establish remote storage or UI visibility.
+
+Inspect the application and Collector services on the server:
 
 ```sh
-php verify.php --expect-service=deliberately-wrong
+sudo systemctl status YOUR_APPLICATION.service
+sudo systemctl status corridora-otel-YOUR_INTEGRATION_ID.service
+sudo journalctl -u corridora-otel-YOUR_INTEGRATION_ID.service --since '10 minutes ago'
 ```
 
-Open `http://localhost:16686`, select service **wordpress-example**, and inspect one of the printed trace IDs. Jaeger uses memory storage; restarting it clears the traces. These checks establish local trace delivery. They do not prove Corridora authentication, storage, or visibility.
+Repeat setup with the same ID to reconcile the same installation. Existing managed files that were changed outside setup are rejected rather than overwritten. Changing an ID creates a different installation; do not use a new ID as an update shortcut. Ingest key rotation uses the same config/ID and restarts the Collector.
 
-Check startup and export errors with:
+To restore saved startup configuration:
 
 ```sh
-docker compose ps
-docker compose logs --tail=100 wordpress collector jaeger
-docker compose exec wordpress php --ri opentelemetry
+sudo bash setup.sh --config "$HOME/corridora-wordpress-php-apache.env" --rollback
 ```
 
-The last command checks the container's CLI extension; the actual HTTP acceptance test establishes that Apache's PHP runtime is instrumented too.
+Rollback disables this installation's Collector, restores the previous startup configuration, and restarts the affected service. Installed dependencies, the native PHP extension if installed, and queued data remain on disk. Configuration backups and installation state are root-only. Review the application's normal shutdown behavior: forced termination can lose an in-flight SDK batch.
 
-## PHP bootstrap
+## Validation scope
 
-The Dockerfile installs the extension into the PHP runtime that Apache uses. Composer dependencies live in `/opt/otel-wordpress`, outside the public `/var/www/html` tree. `otel.ini` sets `auto_prepend_file` to their autoloader, so Composer registers the SDK and WordPress hooks before WordPress functions run. Compose supplies `OTEL_PHP_AUTOLOAD_ENABLED=true` and the exporter settings as environment variables.
-
-`http://collector:4318` is a **base URL** reachable from the WordPress container; the PHP HTTP exporter adds `/v1/traces`. Container-local `127.0.0.1` would refer to WordPress itself. The shared exporter timeout is **5 seconds**. Metrics and logs exporters are explicitly disabled, and `always_on` sampling keeps the local acceptance traces observable.
-
-Choose a single SDK initialization path when adapting an existing site. Extend an existing provider or bootstrap instead of installing a second SDK. Preserve any existing `auto_prepend_file` behavior while ensuring Composer loads before WordPress starts. Do not copy the standalone manual provider from the PHP language guide on top of this autoloaded setup.
-
-## Send traces to Corridora
-
-Keep the ingest key on the Collector and leave the WordPress endpoint pointed at `http://collector:4318`. The optional override switches the Collector's trace exporter from Jaeger to Corridora. Load your supplied **HTTPS ingest base URL** and an active **ingest key** into the shell or deployment's secret mechanism:
-
-```sh
-export CORRIDORA_OTLP_ENDPOINT='https://YOUR_INGEST_HOST'
-export CORRIDORA_INGEST_KEY="$(python3 -c 'import getpass; print(getpass.getpass("Ingest key: "))')"
-docker compose -f compose.yaml -f compose.corridora.yaml config --quiet
-docker compose -f compose.yaml -f compose.corridora.yaml up -d collector
-```
-
-The optional hidden-input prompt uses Python 3; use your existing secret manager instead when available. Do not save keys in the example files. Docker administrators can inspect container environment variables; they are a configuration mechanism rather than a secret isolation boundary. Avoid printing the fully resolved Compose configuration with credentials loaded.
-
-The exporter sends `X-CORRIDORA-KEY`; the endpoint should omit `/v1/traces` because the exporter appends it. This recipe exports traces only. Follow the [Collector guide](https://www.corridora.com/docs/collect/collector) to add other signals deliberately.
-
-Generate fresh traffic:
-
-```sh
-curl --fail 'http://localhost:8080/'
-curl --fail 'http://localhost:8080/?rest_route=/'
-```
-
-Search Corridora for service `wordpress-example` and the current time window, then inspect the request and database spans using [stored-data verification](https://www.corridora.com/docs/collect/setup/verification). The local verifier continues to query Jaeger and is intended for the default local configuration. Restore that configuration with `docker compose up -d collector` before rerunning it.
-
-## Existing Apache sites
-
-Inspect the active web PHP version and SAPI first. `php -v` and `php --ini` report CLI configuration and can differ from the web runtime. On Debian/Ubuntu, `apache2ctl -M` helps distinguish `php_module` from `proxy_fcgi_module`, but check the WordPress virtual host and FPM socket as well. Install a matching PHP OpenTelemetry extension using the [upstream extension instructions](https://opentelemetry.io/docs/zero-code/php/), and install this recipe's locked Composer dependencies outside the document root. Do not run Composer as the web-server user or make its vendor directory web-writable.
-
-For **mod_php**, configure the existing WordPress virtual host, using its actual document-root path:
-
-```apache
-<Directory /var/www/wordpress>
-    php_value auto_prepend_file /opt/otel-wordpress/vendor/autoload.php
-</Directory>
-```
-
-Load the following environment settings into the Apache service before it starts, for example through the distribution's protected service environment configuration:
-
-```sh
-export OTEL_PHP_AUTOLOAD_ENABLED=true
-export OTEL_SERVICE_NAME=wordpress
-export OTEL_RESOURCE_ATTRIBUTES='deployment.environment.name=production'
-export OTEL_TRACES_EXPORTER=otlp
-export OTEL_METRICS_EXPORTER=none
-export OTEL_LOGS_EXPORTER=none
-export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
-export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
-export OTEL_EXPORTER_OTLP_TIMEOUT=5
-export OTEL_PROPAGATORS=tracecontext,baggage
-export OTEL_TRACES_SAMPLER=parentbased_traceidratio
-export OTEL_TRACES_SAMPLER_ARG=0.1
-```
-
-This assumes a Collector on the same host. Apache process environment applies across its virtual hosts; use separate processes or pools when sites need different service identities. An `export` in an interactive shell followed by `sudo systemctl restart` does not automatically configure the system service's environment.
-
-For **PHP-FPM**, put the prepend setting in the dedicated WordPress pool, and explicitly pass the same OTel settings with FPM `env[...]` directives. FPM clears inherited environment by default; there is no need to disable that protection globally. For example:
-
-```ini
-php_admin_value[auto_prepend_file] = /opt/otel-wordpress/vendor/autoload.php
-env[OTEL_PHP_AUTOLOAD_ENABLED] = true
-env[OTEL_SERVICE_NAME] = wordpress
-env[OTEL_RESOURCE_ATTRIBUTES] = deployment.environment.name=production
-env[OTEL_TRACES_EXPORTER] = otlp
-env[OTEL_METRICS_EXPORTER] = none
-env[OTEL_LOGS_EXPORTER] = none
-env[OTEL_EXPORTER_OTLP_PROTOCOL] = http/protobuf
-env[OTEL_EXPORTER_OTLP_ENDPOINT] = http://127.0.0.1:4318
-env[OTEL_EXPORTER_OTLP_TIMEOUT] = 5
-env[OTEL_PROPAGATORS] = tracecontext,baggage
-env[OTEL_TRACES_SAMPLER] = parentbased_traceidratio
-env[OTEL_TRACES_SAMPLER_ARG] = 0.1
-```
-
-Use the FPM configuration test for the installed PHP version, then restart that pool's service and reload Apache after `apache2ctl configtest` succeeds. Apache `php_value` directives require mod_php and should not be added to an FPM site's `.htaccess`. The Docker acceptance check covers mod_php; this FPM adaptation needs verification on your actual pool and deployment.
-
-## Limits and diagnostics
-
-- **No request span:** check the web SAPI's extension, prepend configuration, SDK autoload flag, exporter, and PHP error log. Verify the pinned instrumentation version. Requests served entirely by a CDN or page cache never reach PHP and will not create PHP spans.
-- **Database details:** `wpdb.query` can include full SQL text. Test with synthetic data and apply appropriate redaction or attribute removal before exporting real WordPress user, session, or commerce data. Query spans are not MariaDB server metrics.
-- **Incomplete coverage:** REST, login, and homepage requests are exercised here. Verify plugin hooks, WooCommerce, outbound HTTP, AJAX, WP-Cron, background jobs, and WP-CLI separately. This recipe does not promise to instrument every plugin or HTTP client.
-- **Apache logs and metrics:** add Collector `filelog` and `apache` receivers separately. Restrict `mod_status` to trusted local access. A Collector container needs explicit networking and read-only log mounts; its `127.0.0.1` is not the Apache host. An incoming access-log `traceparent` identifies the upstream parent, not the new PHP server span.
-- **Host and database metrics:** use the [infrastructure](https://www.corridora.com/docs/collect/setup/backend/infrastructure) and [service](https://www.corridora.com/docs/collect/setup/backend/services) guides. The lab does not mount host filesystems or collect server metrics.
-- **Browser telemetry:** use [browser RUM](https://www.corridora.com/docs/collect/browser-rum) with a dedicated browser key. Keep server ingest credentials out of browser code. Add cross-origin trace propagation only with the site's intended CORS and privacy policy.
-- **Sampling:** `always_on` is for the lab. The host examples use parent-based sampling with a 10% root ratio; adjust it for your traffic and verify overhead on the actual PHP workers.
-
-## Remove the lab
-
-From this example directory, remove only this Compose project's containers and disposable WordPress/database volumes:
-
-```sh
-docker compose down --volumes
-```
-
-This deletes the sample site and database. It does not remove instrumentation from an existing host; restore that host's previous prepend, environment, and extension configuration through its normal configuration management.
-
-Source basis: [OpenTelemetry PHP autoloading](https://opentelemetry.io/docs/languages/php/sdk/), [WordPress instrumentation](https://github.com/open-telemetry/opentelemetry-php-contrib/tree/main/src/Instrumentation/Wordpress), [the upstream WordPress container example](https://github.com/open-telemetry/opentelemetry-php-contrib/tree/main/examples/instrumentation/Wordpress), and [PHP-FPM configuration](https://www.php.net/manual/en/install.fpm.configuration.php).
+The repository's [server validation fixture](https://github.com/corridora/integrations/tree/main/tests/server) exercises existing applications, installer filesystem changes, dry runs, repeated setup, native configuration validation, rollback, and real OTLP export through a Collector to an HTTPS Corridora-format receiver using synthetic credentials. `systemctl` is simulated in the unprivileged test container; these checks do not claim a production systemd rollout or ingestion into a real Corridora account.

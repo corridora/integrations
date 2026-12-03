@@ -10,24 +10,21 @@ import shutil
 EXAMPLES = {
     "node-express": {
         "guide": "public/ai/node-express.md",
-        "files": (
-            "setup.sh", "env.example", "app.cjs", "instrumentation.cjs", "logger.cjs",
-            "verify.cjs", "package.json", "package-lock.json", "recipe.json",
-        ),
+        "files": ("setup.sh", "env.example", "agent/preload.cjs", "agent/package.json", "agent/package-lock.json"),
+        "retired": ("app.cjs", "instrumentation.cjs", "logger.cjs", "verify.cjs", "package.json", "package-lock.json", "recipe.json"),
     },
     "python-fastapi": {
         "guide": "public/ai/python-fastapi.md",
-        "files": ("setup.sh", "env.example", "app.py", "requirements.txt", "verify.py"),
+        "files": ("setup.sh", "env.example", "agent/sitecustomize.py", "agent/requirements.txt"),
+        "retired": ("app.py", "requirements.txt", "verify.py"),
     },
     "wordpress-php-apache": {
         "guide": "public/integrations/wordpress-php-apache/README.md",
-        "files": (
-            "setup.sh", "env.example", "Dockerfile", "compose.yaml", "otel.ini",
-            "composer.json", "composer.lock", "collector.yaml", "jaeger.yaml",
-            "setup.php", "verify.php", "compose.corridora.yaml", "collector-corridora.yaml",
-        ),
+        "files": ("setup.sh", "env.example", "agent/bootstrap.php", "agent/composer.json", "agent/composer.lock"),
+        "retired": ("Dockerfile", "compose.yaml", "otel.ini", "composer.json", "composer.lock", "collector.yaml", "jaeger.yaml", "setup.php", "verify.php", "compose.corridora.yaml", "collector-corridora.yaml"),
     },
 }
+SHARED = ("lib/collection.py", "lib/collector-releases.json")
 
 
 def main():
@@ -40,9 +37,11 @@ def main():
     if not (docs / "public/README.md").is_file():
         parser.error("--docs-root must name the existing corridora/docs checkout")
 
-    pairs = []
+    pairs = [(repo / name, docs / "public/integrations" / name) for name in SHARED]
+    retired = []
     for example, entry in EXAMPLES.items():
         source = repo / example
+        retired.extend(docs / "public/integrations" / example / name for name in entry["retired"])
         readme = source / "README.md"
         for href in re.findall(r"\[[^\]\n]+\]\(([^\s)]+)\)", readme.read_text()):
             if not re.match(r"^(?:https?://|mailto:|#)", href):
@@ -61,7 +60,17 @@ def main():
         if target_links or not target.resolve().is_relative_to(docs / "public"):
             parser.error(f"Unsafe public documentation target: {target}")
 
+    for target in retired:
+        target_links = any(p.is_symlink() for p in (target, *target.parents) if p.is_relative_to(docs))
+        if target_links or not target.resolve().is_relative_to(docs / "public") or (target.exists() and not target.is_file()):
+            parser.error(f"Unsafe retired documentation target: {target}")
     differences = []
+    for target in retired:
+        if target.exists():
+            differences.append("retired " + str(target.relative_to(docs)))
+            if not args.check:
+                target.unlink()
+
     for source, target in pairs:
         if target.is_file() and source.read_bytes() == target.read_bytes():
             continue

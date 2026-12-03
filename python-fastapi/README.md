@@ -1,87 +1,83 @@
 # Python + FastAPI
 
-Add automatically generated request traces, structured application logs, and a request counter to a FastAPI service with an explicit OpenTelemetry SDK setup. This recipe uses OTLP/HTTP protobuf for all three signals and verifies actual exported records against a local capture server.
+Configure collection for an **existing FastAPI/Uvicorn systemd service** on Linux. Setup installs the OTel instrumentation in the application's existing virtualenv and enables it at interpreter startup; it does not create a sample FastAPI app or a new application virtualenv.
 
-Download [app.py](https://www.corridora.com/docs-files/public/integrations/python-fastapi/app.py), [requirements.txt](https://www.corridora.com/docs-files/public/integrations/python-fastapi/requirements.txt), [verify.py](https://www.corridora.com/docs-files/public/integrations/python-fastapi/verify.py), and the [setup script](https://www.corridora.com/docs-files/public/integrations/python-fastapi/setup.sh) into one directory. Start from [the AI instrumentation guide](https://www.corridora.com/docs/ai/instrumentation) when adapting these files with an assistant.
+## Existing server requirements
 
-## Set up monitoring
+- A running Uvicorn systemd service and an existing FastAPI application directory.
+- The application's virtualenv interpreter in `PYTHON_BINARY`, with Python 3.10+ and FastAPI >=0.92,<1.
+- Root access and Python 3.10+ for the installer itself. Package installation runs as the virtualenv owner; a root-managed virtualenv must have root-managed parent directories.
+- No preexisting OTel SDK or custom `sitecustomize`. Configure an existing SDK/bootstrap in place instead of layering another one on top. Gunicorn preload/fork arrangements need deployment-specific instrumentation and are not installed by this recipe.
 
-The canonical source is [corridora/integrations/python-fastapi](https://github.com/corridora/integrations/tree/main/python-fastapi). Clone the repository, or download the files listed below into one directory:
+## Server changes
+
+Set `SYSTEMD_SERVICE`, `APP_DIR`, `PYTHON_BINARY`, `OTEL_SERVICE_NAME`, and `INTEGRATION_ID`. Setup records constraints for every installed Python distribution, then adds only the pinned OTel dependencies to the existing virtualenv. It refuses a dependency solution that upgrades or downgrades the application's installed packages.
+
+A managed `sitecustomize.py` enables the official OTel distro, FastAPI instrumentation, and logging instrumentation before the application imports FastAPI. The systemd environment drop-in prepends its directory to `PYTHONPATH` while retaining the existing path. Application code and `ExecStart` are unchanged.
+
+Coverage includes HTTP request traces, FastAPI/ASGI request metrics, and supported standard-library logging records with active trace context. Existing logger levels still apply; printing to stdout does not become an OTel log automatically. Custom business metrics and additional client libraries need their own instrumentation.
+
+The agent pins SDK/HTTP exporters **1.45.0** and distro/FastAPI/logging instrumentation **0.66b0**. It uses HTTP/protobuf to the local Collector, then authenticated OTLP/HTTP to Corridora. Parent-based root sampling defaults to 10%.
+
+Distribution-provided `sitecustomize` in the root-owned standard-library directory is chained before instrumentation; application-specific hooks require manual integration.
+
+## Set up collection
+
+Clone the repository on the existing server:
 
 ```sh
 git clone https://github.com/corridora/integrations.git
 cd integrations/python-fastapi
-bash setup.sh
-bash setup.sh --verify
+cp env.example "$HOME/corridora-python-fastapi.env"
+chmod 600 "$HOME/corridora-python-fastapi.env"
 ```
 
-Download [setup.sh](https://www.corridora.com/docs-files/public/integrations/python-fastapi/setup.sh) and [env.example](https://www.corridora.com/docs-files/public/integrations/python-fastapi/env.example) when using individual files. The Bash script prepares monitoring dependencies and creates `.env` only if it is missing. It preserves existing configuration and does not execute `.env` as shell code. Use `bash setup.sh --help` for its options.
+Edit that private file to select the actual application directory, running service, runtime paths, and stable service name. The default ingest destination is `https://ingest.corridora.com`; replace it only with the HTTPS ingest base URL supplied for your Corridora deployment. Do not append `/v1/traces`, `/v1/logs`, or `/v1/metrics`.
 
-To run the instrumented sample, review `.env`, start a Collector at its configured endpoint (or configure direct Corridora export), then run `bash setup.sh --start`. Existing process environment variables take precedence over `.env`. The local `--verify` check uses its own isolated capture receiver instead of that destination. The script sets up the included sample; adapt an existing application using the guide below.
-
-The script creates `.venv` without replacing an existing environment. Set `PYTHON=python3.14` (or another supported executable) before setup when selecting among installed interpreters. The startup wrapper loads `.env` through pinned `python-dotenv` **1.2.4** before starting Uvicorn. Set `APP_HOST` and `APP_PORT` in `.env` to change its default loopback address and port 8000.
-
-## Prove the recipe locally
+Load an active Corridora **ingest key** through your secret manager or a hidden prompt. The process environment overrides the configuration file:
 
 ```sh
-bash setup.sh --verify
+export CORRIDORA_INGEST_KEY="$(python3 -c 'import getpass; print(getpass.getpass("Corridora ingest key: "))')"
+sudo --preserve-env=CORRIDORA_INGEST_KEY bash setup.sh --config "$HOME/corridora-python-fastapi.env" --dry-run
+sudo --preserve-env=CORRIDORA_INGEST_KEY bash setup.sh --config "$HOME/corridora-python-fastapi.env"
 ```
 
-No account, Collector, or real ingest key is required. The verifier starts FastAPI under Uvicorn, sends a real `GET /work` request, and decodes the OTLP protobuf sent to loopback ports. It clears inherited OpenTelemetry settings in the child process and supplies a fake local header.
+The first command inspects the server and prints the plan. The second installs collection, starts its Collector, and restarts the explicitly named application service. The script does not create an application, database, example site, or sample workload. It reads configuration as data and never sources it as shell code. It does not overwrite the input configuration file.
 
-A pass requires a server span with the expected service name, route, method, HTTP status, and incoming W3C parent context; a structured log correlated to that exact span; and a nonzero `demo.requests` counter. The capture server also checks the ingest header and content type. Long periodic export intervals make the test depend on graceful shutdown to flush all three signals. Missing or incorrect telemetry returns a nonzero exit code. For a negative control, `.venv/bin/python verify.py --expect-service deliberately-wrong` must fail.
+Keep the whole checkout: `setup.sh` invokes the shared `lib/collection.py` installer and uses this folder's `agent/` files. The [public source](https://github.com/corridora/integrations/tree/main/python-fastapi) and this guide are mirrored; the old sample-launch `--start` and `--verify` modes have been removed.
 
-Verified on 2026-12-02 with Python 3.14.6 on macOS arm64, FastAPI 0.141.1, Uvicorn 0.54.0, OpenTelemetry SDK/HTTP exporters 1.45.0, FastAPI instrumentation 0.66b0, Starlette 1.7.0, and protobuf 7.36.2. The successful run decoded 1 span, 1 log, and 4 metrics. All resolved dependencies are pinned. The selected packages require Python 3.10+, but other interpreters and operating systems were not tested. Python traces and metrics are Stable; logs are Development and contrib instrumentation has beta versions.
+## Corridora delivery
 
-## Configure the destination and identity
+The installed path is application → loopback OTLP/HTTP Collector → authenticated HTTPS Corridora ingestion. The Collector's **only exporter** is Corridora. There is no Jaeger, debug exporter, or optional alternate-backend mode.
 
-For a standalone recipe on the same host as an OTLP/HTTP Collector, use a clean shell with no existing OTLP configuration:
+Collector Contrib **0.160.0** is downloaded from the official release with a pinned SHA-256 checksum for Linux amd64 or arm64. It runs under a dedicated `corridora-otel` system account. The receiver and health endpoint bind only to `127.0.0.1`; setup does not open firewall ports. Choose a free `COLLECTOR_PORT` and the following port for health checks. The default port differs between integration types.
+
+The Collector adds `X-CORRIDORA-KEY`. The key is stored in its protected `/etc/corridora-otel/<id>/collector.yaml`, readable by root and the Collector's group. It is not placed in the application environment, PHP settings, command-line arguments, or repository files. TLS certificate verification stays enabled. Application exporters use the local receiver without that key; the generated startup settings clear stale signal-specific exporter overrides.
+
+Traces and logs pass through an attribute processor that removes full SQL statements, query text, raw full URLs, and query strings before external export. Route/path attributes remain available. This does not replace the application's own log-message redaction policy. The Collector batches exports and uses a persistent retry queue under `/var/lib/corridora-otel/<id>/queue`.
+
+## Verify and operate
+
+Generate traffic against the real application after setup. In Corridora, select its configured `OTEL_SERVICE_NAME` and the current time window, then inspect a request trace. Follow [stored-data verification](https://www.corridora.com/docs/collect/setup/verification) and [the ingest reference](https://www.corridora.com/docs/reference/ingest). A running service or successful local export test does not establish remote storage or UI visibility.
+
+Inspect the application and Collector services on the server:
 
 ```sh
-export OTEL_SERVICE_NAME='checkout-api'
-export OTEL_RESOURCE_ATTRIBUTES='service.namespace=commerce,service.version=1.0.0,deployment.environment.name=development'
-export OTEL_EXPORTER_OTLP_ENDPOINT='http://127.0.0.1:4318'
-export OTEL_EXPORTER_OTLP_PROTOCOL='http/protobuf'
-export OTEL_EXPORTER_OTLP_TIMEOUT='5'
-export OTEL_METRIC_EXPORT_INTERVAL='10000'
-.venv/bin/python -m uvicorn app:create_app --factory --host 127.0.0.1 --port 8000
+sudo systemctl status YOUR_APPLICATION.service
+sudo systemctl status corridora-otel-YOUR_INTEGRATION_ID.service
+sudo journalctl -u corridora-otel-YOUR_INTEGRATION_ID.service --since '10 minutes ago'
 ```
 
-For an existing service, inspect its shared and signal-specific endpoint/header settings without printing secret values. Preserve working configuration and deliberately adjust only stale or conflicting variables for the intended destination. Do not clear overrides indiscriminately or change another project's configuration.
+Repeat setup with the same ID to reconcile the same installation. Existing managed files that were changed outside setup are rejected rather than overwritten. Changing an ID creates a different installation; do not use a new ID as an update shortcut. Ingest key rotation uses the same config/ID and restarts the Collector.
 
-Configure the Collector using the [Collector guide](https://www.corridora.com/docs/collect/collector). For direct export, replace the shared endpoint with the HTTPS ingest base supplied by your Corridora deployment and add the header through your secret manager. For an interactive local session:
+To restore saved startup configuration:
 
 ```sh
-export OTEL_EXPORTER_OTLP_ENDPOINT='https://YOUR_INGEST_HOST'
-export OTEL_EXPORTER_OTLP_HEADERS="$(.venv/bin/python -c 'import getpass; from urllib.parse import quote; print("X-CORRIDORA-KEY=" + quote(getpass.getpass("Ingest key: "), safe=""))')"
+sudo bash setup.sh --config "$HOME/corridora-python-fastapi.env" --rollback
 ```
 
-Restart the application after configuration changes. The SDK adds `/v1/traces`, `/v1/logs`, and `/v1/metrics` to the shared base URL. Signal-specific environment settings override the shared settings; inspect and adjust only stale or conflicting overrides. This recipe explicitly uses HTTP exporters, not gRPC. Read [connection and identity settings](https://www.corridora.com/docs/collect/setup/common) and the [ingest reference](https://www.corridora.com/docs/reference/ingest) for deployment-specific details. Keep credentials out of code, prompts, logs, and browser bundles.
+Rollback disables this installation's Collector, restores the previous startup configuration, and restarts the affected service. Installed dependencies, the native PHP extension if installed, and queued data remain on disk. Configuration backups and installation state are root-only. Review the application's normal shutdown behavior: forced termination can lose an in-flight SDK batch.
 
-Run `curl http://127.0.0.1:8000/work` from another terminal. Use the returned trace ID to inspect the request in Corridora and verify the associated log and service metric. The local test proves SDK export behavior; it does not prove a real ingest key, remote storage, or UI visibility. Finish with [the verification checklist](https://www.corridora.com/docs/collect/setup/verification).
+## Validation scope
 
-## Adapt safely to an existing service
-
-The app factory constructs one provider for each signal inside the serving worker. FastAPI instrumentation receives those providers explicitly before middleware is built. The application logger's `LoggingHandler` bridges structured `extra` fields into OTLP logs and captures the current request span; printing trace IDs alone does not export a log. The counter uses the route template and method as bounded attributes.
-
-If an SDK is already configured, reuse its providers and existing lifecycle. Do not initialize a second set, run this example through `opentelemetry-instrument`, or apply both global FastAPI instrumentation and `instrument_app`. Initialize after worker creation: the shown Uvicorn factory command does this; preloading initialized providers in a pre-fork master is unsupported by this recipe.
-
-Merge the telemetry shutdown into your existing lifespan handler. Drain requests and await background work first, then shut down all providers once. This example runs blocking shutdown outside the event loop. Allow sufficient process termination time; forced kills can lose buffered telemetry.
-
-The request counter and structured log only describe successful `/work` executions. The example excludes `/health`, disables HTTP header capture, and does not log bodies. It does not instrument database clients, outbound HTTP, jobs, or browser sessions. It does not bridge every existing logger automatically. Multi-worker load, production TLS/authentication, Collector routing, and Corridora UI delivery need environment-specific checks.
-
-## Give an assistant a concrete task
-
-```text
-Apply the Python FastAPI recipe to this service. First inspect its existing
-OpenTelemetry setup, app creation, logging and worker lifecycle. Reuse any
-existing providers. Add request instrumentation once, bridge the application
-logger to OTLP, and add one bounded request counter if it is not duplicated.
-Use environment-supplied endpoint and headers; never ask me to paste a key.
-Preserve existing routes and lifespan work. Run a local protobuf capture test
-that verifies the actual request span, correlated log, metric and shutdown.
-Report the files changed, exact versions tested, commands and remaining gaps.
-Do not deploy or claim remote ingestion is verified without evidence.
-```
-
-See the [Python language guide](https://www.corridora.com/docs/collect/setup/backend/languages/python), [upstream FastAPI instrumentation](https://opentelemetry-python-contrib.readthedocs.io/en/latest/instrumentation/fastapi/fastapi.html), and [upstream logging SDK](https://opentelemetry-python.readthedocs.io/en/latest/sdk/_logs.html) for the underlying APIs.
+The repository's [server validation fixture](https://github.com/corridora/integrations/tree/main/tests/server) exercises existing applications, installer filesystem changes, dry runs, repeated setup, native configuration validation, rollback, and real OTLP export through a Collector to an HTTPS Corridora-format receiver using synthetic credentials. `systemctl` is simulated in the unprivileged test container; these checks do not claim a production systemd rollout or ingestion into a real Corridora account.
